@@ -1,0 +1,697 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OPFS Shell</title>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.29.3/full/pyodide.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;700&display=swap');
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0a0a0f; --bg2: #0f0f18; --panel: #12121e; --border: #1e1e32;
+    --green: #00ff88; --cyan: #00d4ff; --yellow: #ffcc00;
+    --red: #ff4466; --purple: #aa88ff; --orange: #ff8c42;
+    --text: #c8ccd4; --dim: #4a4a6a;
+  }
+  html, body { height: 100%; background: var(--bg); font-family: 'JetBrains Mono', monospace; color: var(--text); overflow: hidden; }
+
+  .terminal-window { display: flex; flex-direction: column; height: 100vh; max-width: 1100px; margin: 0 auto; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
+
+  .titlebar { display: flex; align-items: center; gap: 12px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .dots { display: flex; gap: 8px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .dot.red { background: #ff5f57; } .dot.yellow { background: #ffbd2e; } .dot.green { background: #28c941; }
+  .title { flex: 1; text-align: center; font-size: 11px; color: var(--dim); letter-spacing: 0.1em; }
+
+  .runtime-badges { display: flex; gap: 6px; }
+  .badge { font-size: 10px; padding: 2px 8px; border-radius: 2px; letter-spacing: 0.06em; border: 1px solid; }
+  .badge.js  { color: var(--yellow); border-color: var(--yellow); }
+  .badge.py  { color: var(--cyan); border-color: var(--cyan); opacity: 0.4; transition: opacity 0.3s; }
+  .badge.py.ready { opacity: 1; animation: pulse 2s ease-in-out infinite; }
+  .badge.opfs { color: var(--green); border-color: var(--green); }
+
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+
+  .output { flex: 1; overflow-y: auto; padding: 20px; scroll-behavior: smooth; }
+  .output::-webkit-scrollbar { width: 4px; }
+  .output::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+  .line { line-height: 1.75; font-size: 13px; white-space: pre-wrap; word-break: break-all; animation: fadein 0.08s ease; }
+  @keyframes fadein { from{opacity:0;transform:translateY(2px)} to{opacity:1;transform:translateY(0)} }
+
+  .line.prompt {}
+  .line.stdout { color: var(--text); padding-left: 2px; }
+  .line.success { color: var(--green); }
+  .line.error { color: var(--red); }
+  .line.info { color: var(--cyan); }
+  .line.warn { color: var(--yellow); }
+  .line.dir { color: var(--purple); }
+  .line.dim { color: var(--dim); }
+  .line.header { color: var(--yellow); font-weight: 700; }
+  .line.js-out { color: var(--yellow); border-left: 2px solid var(--yellow); padding-left: 10px; margin-left: 2px; }
+  .line.py-out { color: var(--cyan); border-left: 2px solid var(--cyan); padding-left: 10px; margin-left: 2px; }
+  .line.exec-header { color: var(--orange); }
+  .line.blank { height: 5px; }
+
+  .prompt-user { color: var(--green); font-weight: 600; }
+  .prompt-at { color: var(--dim); }
+  .prompt-host { color: var(--cyan); }
+  .prompt-path { color: var(--purple); }
+  .prompt-arrow { color: var(--dim); }
+
+  .input-bar { display: flex; align-items: center; padding: 14px 20px; background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0; }
+  .prompt-display { white-space: nowrap; font-size: 13px; flex-shrink: 0; user-select: none; }
+  #cmd-input { flex: 1; background: transparent; border: none; outline: none; color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 13px; padding: 0 8px; caret-color: var(--green); }
+
+  .scanlines { position: fixed; inset: 0; pointer-events: none; z-index: 100;
+    background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.025) 2px, rgba(0,0,0,0.025) 4px); }
+
+  /* loading spinner inline */
+  .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--dim); border-top-color: var(--cyan); border-radius: 50%; animation: spin 0.6s linear infinite; vertical-align: middle; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* multiline editor overlay */
+  .editor-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 200; align-items: center; justify-content: center; }
+  .editor-overlay.active { display: flex; }
+  .editor-box { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; width: 700px; max-width: 95vw; display: flex; flex-direction: column; overflow: hidden; }
+  .editor-bar { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--dim); }
+  .editor-bar span { color: var(--text); }
+  .editor-hint { font-size: 11px; color: var(--dim); }
+  #editor-textarea { background: var(--bg); color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 13px; border: none; outline: none; padding: 16px; resize: none; min-height: 280px; tab-size: 2; line-height: 1.7; }
+  .editor-footer { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
+  .btn { font-family: 'JetBrains Mono', monospace; font-size: 12px; padding: 6px 16px; border: 1px solid; border-radius: 2px; cursor: pointer; background: transparent; }
+  .btn.save { color: var(--green); border-color: var(--green); }
+  .btn.save:hover { background: rgba(0,255,136,0.08); }
+  .btn.cancel { color: var(--dim); border-color: var(--dim); }
+  .btn.cancel:hover { background: rgba(255,255,255,0.04); }
+  .btn.run { color: var(--yellow); border-color: var(--yellow); }
+  .btn.run:hover { background: rgba(255,204,0,0.08); }
+</style>
+</head>
+<body>
+<div class="scanlines"></div>
+
+<!-- Multiline editor -->
+<div class="editor-overlay" id="editor-overlay">
+  <div class="editor-box">
+    <div class="editor-bar">
+      <span id="editor-filename">untitled</span>
+      <span class="editor-hint">Ctrl+Enter to save • Esc to cancel</span>
+    </div>
+    <textarea id="editor-textarea" spellcheck="false" placeholder="// write your code here..."></textarea>
+    <div class="editor-footer">
+      <button class="btn save" id="btn-save">Save</button>
+      <button class="btn run" id="btn-run-save">Save & Run</button>
+      <button class="btn cancel" id="btn-cancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<div class="terminal-window">
+  <div class="titlebar">
+    <div class="dots">
+      <div class="dot red"></div><div class="dot yellow"></div><div class="dot green"></div>
+    </div>
+    <div class="title">opfs-shell — <span id="titlebar-path">/</span></div>
+    <div class="runtime-badges">
+      <span class="badge opfs">OPFS</span>
+      <span class="badge js">JS</span>
+      <span class="badge py" id="py-badge">PY loading…</span>
+    </div>
+  </div>
+
+  <div class="output" id="output"></div>
+
+  <div class="input-bar">
+    <div class="prompt-display">
+      <span class="prompt-user">user</span><span class="prompt-at">@</span><span class="prompt-host">opfs</span><span class="prompt-at">:</span><span class="prompt-path" id="prompt-path">/</span><span class="prompt-arrow"> $ </span>
+    </div>
+    <input type="text" id="cmd-input" autofocus autocomplete="off" spellcheck="false" placeholder="type a command…">
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════════════════
+let cwd = [];
+let history = [], histIdx = -1;
+let root = null;
+let pyodide = null;
+let pyodideReady = false;
+
+// ═══════════════════════════════════════════════════════
+// PRINT
+// ═══════════════════════════════════════════════════════
+const out = document.getElementById('output');
+
+function print(type, text = '') {
+  if (type === 'blank') { const el = document.createElement('div'); el.className = 'line blank'; out.appendChild(el); out.scrollTop = out.scrollHeight; return; }
+  const el = document.createElement('div');
+  el.className = 'line ' + type;
+  el.textContent = text;
+  out.appendChild(el);
+  out.scrollTop = out.scrollHeight;
+}
+
+function printRaw(html) {
+  const el = document.createElement('div');
+  el.className = 'line prompt';
+  el.innerHTML = html;
+  out.appendChild(el);
+  out.scrollTop = out.scrollHeight;
+}
+
+function printPromptLine(cmd) {
+  printRaw(`<span class="prompt-user">user</span><span class="prompt-at">@</span><span class="prompt-host">opfs</span><span class="prompt-at">:</span><span class="prompt-path">${cwdStr()}</span><span class="prompt-arrow"> $ </span>${esc(cmd)}`);
+}
+
+function printSpinner(msg) {
+  const el = document.createElement('div');
+  el.className = 'line info';
+  el.innerHTML = `<span class="spinner"></span>${msg}`;
+  out.appendChild(el);
+  out.scrollTop = out.scrollHeight;
+  return el; // caller can remove it
+}
+
+function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function cwdStr() { return '/' + cwd.join('/'); }
+function updatePrompt() {
+  document.getElementById('prompt-path').textContent = cwdStr();
+  document.getElementById('titlebar-path').textContent = cwdStr();
+}
+
+// ═══════════════════════════════════════════════════════
+// OPFS HELPERS
+// ═══════════════════════════════════════════════════════
+async function getDirHandle(segs) {
+  let h = root;
+  for (const s of segs) h = await h.getDirectoryHandle(s);
+  return h;
+}
+
+function parsePath(p) {
+  if (!p || p === '/') return [];
+  const segs = p.startsWith('/') ? p.split('/').filter(Boolean) : [...cwd, ...p.split('/').filter(Boolean)];
+  const r = [];
+  for (const s of segs) { if (s === '.') continue; if (s === '..') r.pop(); else r.push(s); }
+  return r;
+}
+
+async function resolveFile(pathStr, create = false) {
+  const segs = parsePath(pathStr);
+  if (!segs.length) throw new Error('no filename');
+  let dir = root;
+  for (let i = 0; i < segs.length - 1; i++) dir = await dir.getDirectoryHandle(segs[i], { create });
+  return await dir.getFileHandle(segs[segs.length - 1], { create });
+}
+
+async function resolveDir(pathStr, create = false) {
+  return await getDirHandle(parsePath(pathStr));
+}
+
+async function readFile(pathStr) {
+  const fh = await resolveFile(pathStr);
+  return await (await fh.getFile()).text();
+}
+
+async function writeFile(pathStr, content) {
+  const fh = await resolveFile(pathStr, true);
+  const w = await fh.createWritable();
+  await w.write(content);
+  await w.close();
+}
+
+// ═══════════════════════════════════════════════════════
+// JS EXECUTION (Web Worker + OPFS bridge)
+// ═══════════════════════════════════════════════════════
+async function runJS(code, filename = '<inline>') {
+  return new Promise((resolve) => {
+    const blobCode = `
+      let __out = "";
+      const _log = (...a) => { __out += a.map(x => typeof x==='object'?JSON.stringify(x,null,2):String(x)).join(' ') + "\\n"; };
+      const _err = (...a) => { __out += "[ERR] " + a.map(x=>String(x)).join(' ') + "\\n"; };
+      console.log = _log; console.error = _err; console.warn = _log; console.info = _log;
+
+      async function __run() {
+        try {
+          const __result = await (async () => { ${code} })();
+          if (__result !== undefined) _log(__result);
+        } catch(e) { _err(e.message); }
+        postMessage({ type: 'done', output: __out });
+      }
+      __run();
+    `;
+    const worker = new Worker(URL.createObjectURL(new Blob([blobCode], { type: 'application/javascript' })));
+    const timer = setTimeout(() => { worker.terminate(); resolve({ output: '[ERR] Timed out (10s)', error: true }); }, 10000);
+    worker.onmessage = (e) => { if (e.data?.type === 'done') { clearTimeout(timer); worker.terminate(); resolve({ output: e.data.output, error: false }); } };
+    worker.onerror = (e) => { clearTimeout(timer); worker.terminate(); resolve({ output: '[ERR] ' + e.message, error: true }); };
+  });
+}
+
+// ═══════════════════════════════════════════════════════
+// PYTHON EXECUTION (Pyodide)
+// ═══════════════════════════════════════════════════════
+async function initPyodide() {
+  const badge = document.getElementById('py-badge');
+  try {
+    badge.textContent = 'PY loading…';
+    pyodide = await loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.29.3/full/' });
+
+    // Redirect stdout/stderr
+    pyodide.runPython(`
+import sys, io
+class _Capture(io.StringIO):
+    pass
+sys.stdout = _Capture()
+sys.stderr = _Capture()
+    `);
+
+    pyodideReady = true;
+    badge.textContent = 'PY ready';
+    badge.classList.add('ready');
+    print('success', '✓ Python (Pyodide 0.29.3) ready — numpy, pandas, etc. available');
+    print('info', '  pip install: await micropip.install("pkg") inside your script');
+    print('blank');
+  } catch(e) {
+    badge.textContent = 'PY failed';
+    print('error', '✗ Pyodide failed to load: ' + e.message);
+  }
+}
+
+async function runPython(code, filename = '<inline>') {
+  if (!pyodideReady) return { output: '[ERR] Python runtime not ready yet', error: true };
+  try {
+    // reset stdout/stderr
+    pyodide.runPython(`sys.stdout = _Capture()\nsys.stderr = _Capture()`);
+    await pyodide.runPythonAsync(code);
+    const stdout = pyodide.runPython('sys.stdout.getvalue()');
+    const stderr = pyodide.runPython('sys.stderr.getvalue()');
+    return { output: (stdout + stderr).trimEnd(), error: false };
+  } catch(e) {
+    const stderr = (() => { try { return pyodide.runPython('sys.stderr.getvalue()'); } catch { return ''; } })();
+    return { output: (stderr || e.message).trimEnd(), error: true };
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+// EDITOR OVERLAY
+// ═══════════════════════════════════════════════════════
+let editorResolve = null;
+
+function openEditor(filename, initialContent = '') {
+  return new Promise((resolve) => {
+    editorResolve = resolve;
+    document.getElementById('editor-filename').textContent = filename;
+    document.getElementById('editor-textarea').value = initialContent;
+    document.getElementById('editor-overlay').classList.add('active');
+    document.getElementById('editor-textarea').focus();
+  });
+}
+
+function closeEditor(action) {
+  document.getElementById('editor-overlay').classList.remove('active');
+  document.getElementById('cmd-input').focus();
+  if (editorResolve) {
+    editorResolve({ action, content: document.getElementById('editor-textarea').value });
+    editorResolve = null;
+  }
+}
+
+document.getElementById('btn-save').onclick = () => closeEditor('save');
+document.getElementById('btn-run-save').onclick = () => closeEditor('run');
+document.getElementById('btn-cancel').onclick = () => closeEditor('cancel');
+document.getElementById('editor-textarea').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeEditor('cancel'); }
+  if (e.key === 'Enter' && e.ctrlKey) { closeEditor('save'); }
+  if (e.key === 'Tab') { e.preventDefault(); const t = e.target; const s = t.selectionStart; t.value = t.value.slice(0,s)+'  '+t.value.slice(t.selectionEnd); t.selectionStart=t.selectionEnd=s+2; }
+});
+
+// ═══════════════════════════════════════════════════════
+// DETECT LANGUAGE FROM EXTENSION
+// ═══════════════════════════════════════════════════════
+function detectLang(filename) {
+  if (/\.(js|mjs|cjs)$/.test(filename)) return 'js';
+  if (/\.(py)$/.test(filename)) return 'py';
+  return null;
+}
+
+// ═══════════════════════════════════════════════════════
+// COMMANDS
+// ═══════════════════════════════════════════════════════
+const commands = {
+
+  help: async () => {
+    print('blank');
+    print('header', '  FILE SYSTEM');
+    const fs = [
+      ['ls [path]',            'list directory'],
+      ['cd <path>',            'change directory'],
+      ['pwd',                  'print cwd'],
+      ['mkdir <path>',         'create directory'],
+      ['touch <file>',         'create empty file'],
+      ['write <file> <text>',  'write text to file'],
+      ['cat <file>',           'print file contents'],
+      ['append <file> <text>', 'append to file'],
+      ['rm <file>',            'delete file'],
+      ['rmdir <dir>',          'delete directory'],
+      ['cp <src> <dst>',       'copy file'],
+      ['mv <src> <dst>',       'move/rename file'],
+      ['stat <name>',          'file/dir info'],
+      ['tree',                 'directory tree'],
+    ];
+    const w = Math.max(...[...fs].map(c=>c[0].length));
+    fs.forEach(([c,d]) => print('stdout', `    ${c.padEnd(w+2)}${d}`));
+
+    print('blank');
+    print('header', '  EXECUTION');
+    [
+      ['node <file.js>',         'run JS file via Web Worker'],
+      ['python <file.py>',       'run Python file via Pyodide'],
+      ['run <file>',             'auto-detect and run .js or .py'],
+      ['eval js <code>',         'eval JS one-liner'],
+      ['eval py <code>',         'eval Python one-liner'],
+      ['pip <pkg>',              'install Python package (micropip)'],
+    ].forEach(([c,d]) => print('stdout', `    ${c.padEnd(w+2)}${d}`));
+
+    print('blank');
+    print('header', '  EDITOR');
+    [
+      ['edit <file>',  'open file in editor overlay'],
+      ['new <file>',   'create & open new file in editor'],
+    ].forEach(([c,d]) => print('stdout', `    ${c.padEnd(w+2)}${d}`));
+
+    print('blank');
+    print('header', '  TERMINAL');
+    [
+      ['clear',  'clear output'],
+      ['help',   'this help'],
+    ].forEach(([c,d]) => print('stdout', `    ${c.padEnd(w+2)}${d}`));
+    print('blank');
+  },
+
+  pwd: async () => print('stdout', cwdStr()),
+
+  ls: async (args) => {
+    const segs = args[0] && args[0] !== '.' ? parsePath(args[0]) : cwd;
+    let dh;
+    try { dh = await getDirHandle(segs); } catch { print('error', `ls: no such directory`); return; }
+    const entries = [];
+    for await (const [name, h] of dh.entries()) entries.push({ name, kind: h.kind });
+    if (!entries.length) { print('dim', '(empty)'); return; }
+    entries.sort((a,b) => { if (a.kind!==b.kind) return a.kind==='directory'?-1:1; return a.name.localeCompare(b.name); });
+    for (const e of entries) print(e.kind==='directory'?'dir':'stdout', e.kind==='directory'?`  📁 ${e.name}/`:`  📄 ${e.name}`);
+  },
+
+  cd: async (args) => {
+    const p = args[0];
+    if (!p || p==='~' || p==='/') { cwd=[]; updatePrompt(); return; }
+    const segs = parsePath(p);
+    try { await getDirHandle(segs); cwd=segs; updatePrompt(); } catch { print('error', `cd: ${p}: not found`); }
+  },
+
+  mkdir: async (args) => {
+    if (!args[0]) { print('error','mkdir: missing operand'); return; }
+    const segs = parsePath(args[0]);
+    let cur = root;
+    for (const s of segs) cur = await cur.getDirectoryHandle(s, { create: true });
+    print('success', `✓ mkdir ${args[0]}`);
+  },
+
+  touch: async (args) => {
+    if (!args[0]) { print('error','touch: missing operand'); return; }
+    await resolveFile(args[0], true);
+    print('success', `✓ ${args[0]}`);
+  },
+
+  write: async (args) => {
+    if (args.length < 2) { print('error','usage: write <file> <text...>'); return; }
+    await writeFile(args[0], args.slice(1).join(' '));
+    print('success', `✓ written → ${args[0]}`);
+  },
+
+  cat: async (args) => {
+    if (!args[0]) { print('error','cat: missing operand'); return; }
+    try {
+      const text = await readFile(args[0]);
+      if (!text) { print('dim','(empty file)'); return; }
+      text.split('\n').forEach(l => print('stdout', l));
+    } catch { print('error', `cat: ${args[0]}: not found`); }
+  },
+
+  append: async (args) => {
+    if (args.length < 2) { print('error','usage: append <file> <text...>'); return; }
+    let existing = '';
+    try { existing = await readFile(args[0]); } catch {}
+    await writeFile(args[0], existing + (existing ? '\n' : '') + args.slice(1).join(' '));
+    print('success', `✓ appended → ${args[0]}`);
+  },
+
+  rm: async (args) => {
+    if (!args[0]) { print('error','rm: missing operand'); return; }
+    const segs = parsePath(args[0]);
+    try {
+      const par = await getDirHandle(segs.slice(0,-1));
+      await par.removeEntry(segs[segs.length-1]);
+      print('success', `✓ removed ${args[0]}`);
+    } catch { print('error', `rm: ${args[0]}: not found`); }
+  },
+
+  rmdir: async (args) => {
+    if (!args[0]) { print('error','rmdir: missing operand'); return; }
+    const segs = parsePath(args[0]);
+    try {
+      const par = await getDirHandle(segs.slice(0,-1));
+      await par.removeEntry(segs[segs.length-1], { recursive: true });
+      print('success', `✓ removed dir ${args[0]}`);
+    } catch { print('error', `rmdir: ${args[0]}: not found`); }
+  },
+
+  cp: async (args) => {
+    if (args.length < 2) { print('error','usage: cp <src> <dst>'); return; }
+    try {
+      const content = await readFile(args[0]);
+      await writeFile(args[1], content);
+      print('success', `✓ ${args[0]} → ${args[1]}`);
+    } catch(e) { print('error', `cp: ${e.message}`); }
+  },
+
+  mv: async (args) => {
+    if (args.length < 2) { print('error','usage: mv <src> <dst>'); return; }
+    await commands.cp(args);
+    await commands.rm([args[0]]);
+  },
+
+  stat: async (args) => {
+    if (!args[0]) { print('error','stat: missing operand'); return; }
+    const segs = parsePath(args[0]);
+    try {
+      const par = await getDirHandle(segs.slice(0,-1));
+      const name = segs[segs.length-1];
+      try {
+        const fh = await par.getFileHandle(name);
+        const f = await fh.getFile();
+        print('info', `  name:     ${f.name}`);
+        print('info', `  type:     file (${detectLang(f.name) || 'text'})`);
+        print('info', `  size:     ${f.size} bytes`);
+        print('info', `  modified: ${new Date(f.lastModified).toLocaleString()}`);
+      } catch {
+        await par.getDirectoryHandle(name);
+        print('info', `  name:     ${name}`);
+        print('info', `  type:     directory`);
+      }
+    } catch { print('error', `stat: ${args[0]}: not found`); }
+  },
+
+  tree: async (args) => {
+    const segs = args[0] ? parsePath(args[0]) : cwd;
+    let dh;
+    try { dh = await getDirHandle(segs); } catch { print('error', 'tree: invalid path'); return; }
+    print('dir', cwdStr());
+    await printTree(dh, '');
+  },
+
+  // ── EXECUTION ──────────────────────────────────────────────────────────
+
+  node: async (args) => {
+    if (!args[0]) { print('error','usage: node <file.js>'); return; }
+    let code;
+    try { code = await readFile(args[0]); } catch { print('error', `node: ${args[0]}: not found`); return; }
+    await execJS(code, args[0]);
+  },
+
+  python: async (args) => {
+    if (!args[0]) { print('error','usage: python <file.py>'); return; }
+    let code;
+    try { code = await readFile(args[0]); } catch { print('error', `python: ${args[0]}: not found`); return; }
+    await execPy(code, args[0]);
+  },
+
+  run: async (args) => {
+    if (!args[0]) { print('error','usage: run <file>'); return; }
+    const lang = detectLang(args[0]);
+    if (!lang) { print('error', `run: cannot detect language from "${args[0]}". Use .js or .py extension.`); return; }
+    let code;
+    try { code = await readFile(args[0]); } catch { print('error', `run: ${args[0]}: not found`); return; }
+    if (lang === 'js') await execJS(code, args[0]);
+    else await execPy(code, args[0]);
+  },
+
+  eval: async (args) => {
+    if (args.length < 2) { print('error','usage: eval js|py <code...>'); return; }
+    const lang = args[0];
+    const code = args.slice(1).join(' ');
+    if (lang === 'js') await execJS(code, '<eval>');
+    else if (lang === 'py') await execPy(code, '<eval>');
+    else print('error', `eval: unknown language "${lang}". Use js or py.`);
+  },
+
+  pip: async (args) => {
+    if (!args[0]) { print('error','usage: pip <package>'); return; }
+    if (!pyodideReady) { print('error','pip: Python runtime not ready'); return; }
+    const pkg = args[0];
+    const spin = printSpinner(`installing ${pkg}…`);
+    try {
+      await pyodide.loadPackagesFromImports(`import micropip`);
+      await pyodide.runPythonAsync(`
+import micropip
+await micropip.install('${pkg}')
+print('installed ${pkg}')
+      `);
+      spin.remove();
+      print('success', `✓ pip: installed ${pkg}`);
+    } catch(e) {
+      spin.remove();
+      print('error', `pip: ${e.message}`);
+    }
+  },
+
+  // ── EDITOR ─────────────────────────────────────────────────────────────
+
+  edit: async (args) => {
+    if (!args[0]) { print('error','edit: missing filename'); return; }
+    let existing = '';
+    try { existing = await readFile(args[0]); } catch {}
+    const filename = args[0];
+    const { action, content } = await openEditor(filename, existing);
+    if (action === 'cancel') { print('dim', 'edit: cancelled'); return; }
+    await writeFile(filename, content);
+    print('success', `✓ saved ${filename}`);
+    if (action === 'run') {
+      const lang = detectLang(filename);
+      if (lang === 'js') await execJS(content, filename);
+      else if (lang === 'py') await execPy(content, filename);
+      else print('warn', `run: unknown extension — use .js or .py`);
+    }
+  },
+
+  new: async (args) => {
+    if (!args[0]) { print('error','new: missing filename'); return; }
+    await commands.edit(args);
+  },
+
+  clear: async () => { out.innerHTML = ''; },
+};
+
+// ── Exec helpers ──────────────────────────────────────────────────────────
+async function execJS(code, filename) {
+  print('exec-header', `▶ node ${filename}`);
+  const spin = printSpinner('running…');
+  const { output, error } = await runJS(code, filename);
+  spin.remove();
+  if (output) output.split('\n').forEach(l => print('js-out', l));
+  else print('dim', '(no output)');
+  if (!error) print('success', `✓ exited 0`);
+}
+
+async function execPy(code, filename) {
+  if (!pyodideReady) { print('error', 'Python not ready yet — wait for "PY ready" badge'); return; }
+  print('exec-header', `▶ python ${filename}`);
+  const spin = printSpinner('running…');
+  const { output, error } = await runPython(code, filename);
+  spin.remove();
+  if (output) output.split('\n').forEach(l => print('py-out', l));
+  else print('dim', '(no output)');
+  if (!error) print('success', `✓ exited 0`);
+  else print('error', '✗ exited with error');
+}
+
+async function printTree(dh, prefix) {
+  const entries = [];
+  for await (const [name, h] of dh.entries()) entries.push({ name, h });
+  entries.sort((a,b)=>a.name.localeCompare(b.name));
+  for (let i=0; i<entries.length; i++) {
+    const { name, h } = entries[i];
+    const last = i===entries.length-1;
+    const conn = last ? '└── ' : '├── ';
+    const next = prefix + (last ? '    ' : '│   ');
+    if (h.kind==='directory') { print('dir', prefix+conn+name+'/'); await printTree(h, next); }
+    else print('stdout', prefix+conn+name);
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+// INPUT HANDLER
+// ═══════════════════════════════════════════════════════
+const input = document.getElementById('cmd-input');
+
+input.addEventListener('keydown', async (e) => {
+  if (e.key === 'Enter') {
+    const raw = input.value.trim();
+    input.value = '';
+    if (!raw) { print('blank'); return; }
+    history.unshift(raw); histIdx = -1;
+    printPromptLine(raw);
+    const [cmd, ...args] = raw.split(/\s+/);
+    const fn = commands[cmd];
+    if (fn) { try { await fn(args); } catch(err) { print('error', `${cmd}: ${err.message}`); } }
+    else print('error', `${cmd}: command not found — type 'help'`);
+    print('blank');
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (histIdx < history.length-1) input.value = history[++histIdx];
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (histIdx > 0) input.value = history[--histIdx]; else { histIdx=-1; input.value=''; }
+  } else if (e.key==='l' && e.ctrlKey) {
+    e.preventDefault(); out.innerHTML='';
+  }
+});
+
+document.addEventListener('click', (e) => { if (!document.getElementById('editor-overlay').classList.contains('active')) input.focus(); });
+
+// ═══════════════════════════════════════════════════════
+// BOOT
+// ═══════════════════════════════════════════════════════
+async function boot() {
+  if (!navigator.storage?.getDirectory) { print('error','✗ OPFS not supported'); return; }
+  root = await navigator.storage.getDirectory();
+
+  // Banner
+  [
+    '  ██████╗ ██████╗ ███████╗███████╗    ███████╗██╗  ██╗',
+    '  ██╔══██╗██╔══██╗██╔════╝██╔════╝    ██╔════╝██║  ██║',
+    '  ██║  ██║██████╔╝█████╗  ███████╗    ███████╗███████║',
+    '  ██║  ██║██╔══██╗██╔══╝  ╚════██║    ╚════██║██╔══██║',
+    '  ██████╔╝██║  ██║██║     ███████║    ███████║██║  ██║',
+    '  ╚═════╝ ╚═╝  ╚═╝╚═╝     ╚══════╝    ╚══════╝╚═╝  ╚═╝',
+  ].forEach(l => print('header', l));
+  print('blank');
+  print('info',    '  OPFS Shell  v2.0  —  JS + Python + persistent filesystem');
+  print('dim',     '  type `help` for all commands');
+  print('blank');
+  print('success', '✓ OPFS mounted');
+  print('warn',    '  Python loading in background… (first load ~5s)');
+  print('blank');
+
+  // Load Pyodide in background
+  initPyodide();
+}
+
+boot();
+</script>
+</body>
+</html>
